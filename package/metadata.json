@@ -1,0 +1,26 @@
+{
+    "KPackageStructure": "Plasma/Wallpaper",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Bekir Efe Öztürk"
+            }
+        ],
+        "Category": "",
+        "Description": "Lightweight native FFmpeg video wallpaper for KDE Plasma 6 with shared decoding and smart per-monitor pause",
+        "Description[tr]": "Paylaşımlı çözücü ve monitör bazlı akıllı duraklatma destekli yerel KDE Plasma 6 video duvar kâğıdı eklentisi",
+        "Icon": "preferences-desktop-wallpaper",
+        "Id": "org.dethrandir.plasma.videowallpaper",
+        "License": "MIT",
+        "Name": "Video Wallpaper",
+        "Name[tr]": "Video Duvar Kâğıdı",
+        "Version": "1.0.0"
+    },
+    "Keywords": [
+        "video",
+        "wallpaper",
+        "ffmpeg"
+    ],
+    "X-KDE-ParentApp": "org.kde.plasmashell",
+    "X-Plasma-API-Minimum-Version": "6.0"
+}
