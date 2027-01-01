@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <vector>
+#include <cstring>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -95,6 +95,34 @@ bool tryInitHardware(AVCodecContext *codecCtx, const AVCodec *codec, HwState &hw
     return false;
 }
 
+inline void copyPackedPlane(uint8_t * __restrict dst, const uint8_t * __restrict src,
+                            int srcStride, int rowBytes, int height) {
+    if (srcStride == rowBytes) {
+        std::memcpy(dst, src, static_cast<size_t>(rowBytes) * height);
+        return;
+    }
+    for (int row = 0; row < height; ++row) {
+        std::memcpy(dst + static_cast<size_t>(row) * rowBytes,
+                    src + static_cast<size_t>(row) * srcStride,
+                    static_cast<size_t>(rowBytes));
+    }
+}
+
+inline void interleaveUV(uint8_t * __restrict dstUV,
+                         const uint8_t * __restrict srcU, int uStride,
+                         const uint8_t * __restrict srcV, int vStride,
+                         int chromaW, int chromaH) {
+    for (int row = 0; row < chromaH; ++row) {
+        const uint8_t * __restrict u = srcU + static_cast<size_t>(row) * uStride;
+        const uint8_t * __restrict v = srcV + static_cast<size_t>(row) * vStride;
+        uint8_t * __restrict d = dstUV + static_cast<size_t>(row) * chromaW * 2;
+        for (int x = 0; x < chromaW; ++x) {
+            d[2 * x] = u[x];
+            d[2 * x + 1] = v[x];
+        }
+    }
+}
+
 } // namespace
 
 SharedDecoder::SharedDecoder(QString path)
@@ -112,7 +140,7 @@ SharedDecoder::~SharedDecoder() {
 
 uint64_t SharedDecoder::subscribe(bool paused, double rate, FrameCallback onFrame, MetaCallback onMeta) {
     uint64_t id = 0;
-    std::shared_ptr<const QImage> cachedFrame;
+    std::shared_ptr<const Nv12Frame> cachedFrame;
     VideoMetadata cachedMeta;
     bool hasMeta = false;
     FrameCallback initialFrameCb;
@@ -154,7 +182,7 @@ void SharedDecoder::unsubscribe(uint64_t id) {
 
 void SharedDecoder::setPaused(uint64_t id, bool paused) {
     FrameCallback resumeCb;
-    std::shared_ptr<const QImage> cachedFrame;
+    std::shared_ptr<const Nv12Frame> cachedFrame;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_subscribers.find(id);
@@ -207,7 +235,7 @@ double SharedDecoder::effectiveRateLocked() const {
     return 1.0;
 }
 
-void SharedDecoder::broadcastFrame(const std::shared_ptr<const QImage> &frame) {
+void SharedDecoder::broadcastFrame(const std::shared_ptr<const Nv12Frame> &frame) {
     std::vector<FrameCallback> callbacks;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -304,13 +332,12 @@ void SharedDecoder::run() {
     HwState hw;
     bool usingHw = tryInitHardware(codecCtx, codec, hw);
     if (!usingHw) {
-        codecCtx->thread_count = 0; // auto multithreaded software decode
+        codecCtx->thread_count = 0;
         codecCtx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     }
 
     if (avcodec_open2(codecCtx, codec, nullptr) < 0) {
         if (usingHw) {
-            // Fallback cleanly to software decode
             avcodec_free_context(&codecCtx);
             codecCtx = avcodec_alloc_context3(codec);
             avcodec_parameters_to_context(codecCtx, stream->codecpar);
@@ -360,16 +387,16 @@ void SharedDecoder::run() {
     double lastRate = 1.0;
 
     bool firstFrameDelivered = false;
+    uint64_t frameSerial = 1;
 
     while (!m_stop.load(std::memory_order_acquire)) {
-        // Wait while all subscribers are paused (after delivering at least 1 frame so screen isn't black)
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             if (firstFrameDelivered && !anyActiveLocked()) {
                 m_cv.wait(lock, [this]() {
                     return m_stop.load(std::memory_order_acquire) || anyActiveLocked();
                 });
-                haveTiming = false; // reset pacing clock after resume
+                haveTiming = false;
                 if (m_stop.load(std::memory_order_acquire)) {
                     break;
                 }
@@ -378,7 +405,6 @@ void SharedDecoder::run() {
 
         const int readRes = av_read_frame(fmtCtx, pkt);
         if (readRes == AVERROR_EOF) {
-            // Seamless loop back to start
             av_seek_frame(fmtCtx, videoStream, 0, AVSEEK_FLAG_BACKWARD);
             avcodec_flush_buffers(codecCtx);
             haveTiming = false;
@@ -416,65 +442,92 @@ void SharedDecoder::run() {
                     continue;
                 }
                 swFrame->best_effort_timestamp = frame->best_effort_timestamp;
+                swFrame->color_range = frame->color_range;
+                swFrame->colorspace = frame->colorspace;
                 src = swFrame;
             }
 
+            const int w = src->width;
+            const int h = src->height;
+            const int cw = (w + 1) / 2;
+            const int ch = (h + 1) / 2;
             const auto srcFmt = static_cast<AVPixelFormat>(src->format);
-            if (!swsCtx || swsW != src->width || swsH != src->height || swsFmt != srcFmt) {
-                if (swsCtx) {
-                    sws_freeContext(swsCtx);
+
+            auto nv12 = std::make_shared<Nv12Frame>();
+            nv12->width = w;
+            nv12->height = h;
+            nv12->fullRange = (src->color_range == AVCOL_RANGE_JPEG);
+            nv12->bt709 = (src->colorspace == AVCOL_SPC_BT709) ||
+                          (src->colorspace == AVCOL_SPC_UNSPECIFIED && h >= 720);
+            nv12->serial = frameSerial++;
+            nv12->y.resize(static_cast<size_t>(w) * h);
+            nv12->uv.resize(static_cast<size_t>(cw) * ch * 2);
+
+            if (srcFmt == AV_PIX_FMT_NV12) {
+                // Zero-conversion fast path directly from NVDEC / VA-API NV12
+                copyPackedPlane(nv12->y.data(), src->data[0], src->linesize[0], w, h);
+                copyPackedPlane(nv12->uv.data(), src->data[1], src->linesize[1], cw * 2, ch);
+            } else if (srcFmt == AV_PIX_FMT_YUV420P || srcFmt == AV_PIX_FMT_YUVJ420P) {
+                if (srcFmt == AV_PIX_FMT_YUVJ420P) {
+                    nv12->fullRange = true;
                 }
-                swsCtx = sws_getContext(
-                    src->width, src->height, srcFmt,
-                    src->width, src->height, AV_PIX_FMT_RGBA,
-                    SWS_BILINEAR, nullptr, nullptr, nullptr
-                );
-                swsW = src->width;
-                swsH = src->height;
-                swsFmt = srcFmt;
+                copyPackedPlane(nv12->y.data(), src->data[0], src->linesize[0], w, h);
+                interleaveUV(nv12->uv.data(), src->data[1], src->linesize[1],
+                             src->data[2], src->linesize[2], cw, ch);
+            } else {
+                if (!swsCtx || swsW != w || swsH != h || swsFmt != srcFmt) {
+                    if (swsCtx) {
+                        sws_freeContext(swsCtx);
+                    }
+                    swsCtx = sws_getContext(
+                        w, h, srcFmt,
+                        w, h, AV_PIX_FMT_NV12,
+                        SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
+                    );
+                    swsW = w;
+                    swsH = h;
+                    swsFmt = srcFmt;
+                }
+                if (swsCtx) {
+                    uint8_t *dstData[4] = { nv12->y.data(), nv12->uv.data(), nullptr, nullptr };
+                    int dstLinesize[4] = { w, cw * 2, 0, 0 };
+                    sws_scale(swsCtx, src->data, src->linesize, 0, h, dstData, dstLinesize);
+                }
             }
 
-            if (swsCtx) {
-                auto img = std::make_shared<QImage>(src->width, src->height, QImage::Format_RGBX8888);
-                uint8_t *dstData[4] = { img->bits(), nullptr, nullptr, nullptr };
-                int dstLinesize[4] = { static_cast<int>(img->bytesPerLine()), 0, 0, 0 };
-                sws_scale(swsCtx, src->data, src->linesize, 0, src->height, dstData, dstLinesize);
+            double rate = 1.0;
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                rate = effectiveRateLocked();
+            }
 
-                // Frame pacing
-                double rate = 1.0;
-                {
-                    std::lock_guard<std::mutex> lock(m_mutex);
-                    rate = effectiveRateLocked();
-                }
+            double ptsSec = (src->best_effort_timestamp != AV_NOPTS_VALUE)
+                ? static_cast<double>(src->best_effort_timestamp) * timeBase
+                : (haveTiming ? basePts + defaultFrameDur : 0.0);
 
-                double ptsSec = (src->best_effort_timestamp != AV_NOPTS_VALUE)
-                    ? static_cast<double>(src->best_effort_timestamp) * timeBase
-                    : (haveTiming ? basePts + defaultFrameDur : 0.0);
-
-                if (!haveTiming || std::abs(rate - lastRate) > 0.001) {
+            if (!haveTiming || std::abs(rate - lastRate) > 0.001) {
+                basePts = ptsSec;
+                baseWall = Clock::now();
+                lastRate = rate;
+                haveTiming = true;
+            } else {
+                const double deltaSec = (ptsSec - basePts) / rate;
+                if (deltaSec > 0.0 && deltaSec < 5.0) {
+                    const auto target = baseWall + std::chrono::duration_cast<Clock::duration>(
+                        std::chrono::duration<double>(deltaSec));
+                    std::unique_lock<std::mutex> lock(m_mutex);
+                    m_cv.wait_until(lock, target, [this]() {
+                        return m_stop.load(std::memory_order_acquire);
+                    });
+                } else if (deltaSec < -0.5 || deltaSec >= 5.0) {
                     basePts = ptsSec;
                     baseWall = Clock::now();
-                    lastRate = rate;
-                    haveTiming = true;
-                } else {
-                    const double deltaSec = (ptsSec - basePts) / rate;
-                    if (deltaSec > 0.0 && deltaSec < 5.0) {
-                        const auto target = baseWall + std::chrono::duration_cast<Clock::duration>(
-                            std::chrono::duration<double>(deltaSec));
-                        std::unique_lock<std::mutex> lock(m_mutex);
-                        m_cv.wait_until(lock, target, [this]() {
-                            return m_stop.load(std::memory_order_acquire);
-                        });
-                    } else if (deltaSec < -0.5 || deltaSec >= 5.0) {
-                        basePts = ptsSec;
-                        baseWall = Clock::now();
-                    }
                 }
+            }
 
-                if (!m_stop.load(std::memory_order_acquire)) {
-                    broadcastFrame(img);
-                    firstFrameDelivered = true;
-                }
+            if (!m_stop.load(std::memory_order_acquire)) {
+                broadcastFrame(nv12);
+                firstFrameDelivered = true;
             }
 
             if (src == swFrame) {

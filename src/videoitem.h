@@ -3,7 +3,6 @@
 #include "decoder.h"
 
 #include <QColor>
-#include <QImage>
 #include <QQuickItem>
 #include <QString>
 
@@ -84,7 +83,7 @@ private:
     void initSessionMonitors();
     void attachDecoder();
     void detachDecoder();
-    void onFrameReceived(std::shared_ptr<const QImage> frame);
+    void onFrameReceived(std::shared_ptr<const Nv12Frame> frame);
     void onMetaReceived(const VideoMetadata &meta);
 
     QString m_source;
@@ -97,8 +96,8 @@ private:
     uint64_t m_subId = 0;
 
     std::mutex m_frameMutex;
-    std::shared_ptr<const QImage> m_pendingFrame;
-    bool m_frameDirty = false;
+    std::shared_ptr<const Nv12Frame> m_pendingFrame;
+    uint64_t m_uploadedSerial = 0;
     bool m_hasFrame = false;
     bool m_showingDesktop = false;
     bool m_screenLocked = false;

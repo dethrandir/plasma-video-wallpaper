@@ -1,16 +1,31 @@
 #pragma once
 
-#include <QImage>
 #include <QObject>
 #include <QString>
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
+#include <vector>
+
+struct Nv12Frame {
+    std::vector<uint8_t> y;  // W * H (R8)
+    std::vector<uint8_t> uv; // (W/2) * (H/2) * 2 (RG8)
+    int width = 0;
+    int height = 0;
+    bool fullRange = false;
+    bool bt709 = true;
+    uint64_t serial = 0;
+
+    bool isValid() const {
+        return width > 0 && height > 0 && !y.empty() && !uv.empty();
+    }
+};
 
 struct VideoMetadata {
     int width = 0;
@@ -20,7 +35,7 @@ struct VideoMetadata {
     QString error;
 };
 
-using FrameCallback = std::function<void(std::shared_ptr<const QImage>)>;
+using FrameCallback = std::function<void(std::shared_ptr<const Nv12Frame>)>;
 using MetaCallback = std::function<void(const VideoMetadata &)>;
 
 class SharedDecoder : public std::enable_shared_from_this<SharedDecoder> {
@@ -48,7 +63,7 @@ private:
     void run();
     bool anyActiveLocked() const;
     double effectiveRateLocked() const;
-    void broadcastFrame(const std::shared_ptr<const QImage> &frame);
+    void broadcastFrame(const std::shared_ptr<const Nv12Frame> &frame);
     void broadcastMeta(const VideoMetadata &meta);
 
     QString m_path;
@@ -57,7 +72,7 @@ private:
     std::unordered_map<uint64_t, Subscriber> m_subscribers;
     uint64_t m_nextId = 1;
     std::atomic<bool> m_stop{false};
-    std::shared_ptr<const QImage> m_lastFrame;
+    std::shared_ptr<const Nv12Frame> m_lastFrame;
     VideoMetadata m_meta;
     bool m_hasMeta = false;
     std::thread m_thread;
