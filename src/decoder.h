@@ -40,6 +40,7 @@ private:
     struct Subscriber {
         bool paused = false;
         double rate = 1.0;
+        bool deliveredAnyFrame = false;
         FrameCallback onFrame;
         MetaCallback onMeta;
     };

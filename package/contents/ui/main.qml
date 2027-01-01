@@ -23,6 +23,12 @@ WallpaperItem {
         if (videoPath.trim() === "") {
             return true;
         }
+        if (player.screenLocked) {
+            return true;
+        }
+        if (player.showingDesktop) {
+            return false;
+        }
         if (pauseMode === 2) {
             return false;
         }
@@ -54,6 +60,9 @@ WallpaperItem {
 
         onCountChanged: Qt.callLater(root.refreshWindowState)
         onDataChanged: Qt.callLater(root.refreshWindowState)
+        onRowsInserted: Qt.callLater(root.refreshWindowState)
+        onRowsRemoved: Qt.callLater(root.refreshWindowState)
+        onModelReset: Qt.callLater(root.refreshWindowState)
     }
 
     function updateScreenGeometry() {
@@ -77,15 +86,18 @@ WallpaperItem {
         let fullscreen = false;
         const isWindowRole = TaskManager.AbstractTasksModel.IsWindow;
         const isMinimizedRole = TaskManager.AbstractTasksModel.IsMinimized;
+        const isHiddenRole = TaskManager.AbstractTasksModel.IsHidden;
         const isMaximizedRole = TaskManager.AbstractTasksModel.IsMaximized;
         const isFullScreenRole = TaskManager.AbstractTasksModel.IsFullScreen;
 
         for (let i = 0; i < tasksModel.count; ++i) {
             const idx = tasksModel.index(i, 0);
-            if (!idx.valid) {
+            if (idx === undefined) {
                 continue;
             }
-            if (!tasksModel.data(idx, isWindowRole) || tasksModel.data(idx, isMinimizedRole)) {
+            if (!tasksModel.data(idx, isWindowRole) ||
+                tasksModel.data(idx, isMinimizedRole) ||
+                tasksModel.data(idx, isHiddenRole)) {
                 continue;
             }
             const isFs = Boolean(tasksModel.data(idx, isFullScreenRole));

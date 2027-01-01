@@ -122,10 +122,16 @@ uint64_t SharedDecoder::subscribe(bool paused, double rate, FrameCallback onFram
         id = m_nextId++;
         initialFrameCb = onFrame;
         initialMetaCb = onMeta;
-        m_subscribers.emplace(id, Subscriber{paused, std::clamp(rate, 0.1, 4.0), std::move(onFrame), std::move(onMeta)});
         cachedFrame = m_lastFrame;
         cachedMeta = m_meta;
         hasMeta = m_hasMeta;
+        m_subscribers.emplace(id, Subscriber{
+            paused,
+            std::clamp(rate, 0.1, 4.0),
+            static_cast<bool>(cachedFrame),
+            std::move(onFrame),
+            std::move(onMeta)
+        });
     }
     m_cv.notify_all();
 
@@ -147,14 +153,24 @@ void SharedDecoder::unsubscribe(uint64_t id) {
 }
 
 void SharedDecoder::setPaused(uint64_t id, bool paused) {
+    FrameCallback resumeCb;
+    std::shared_ptr<const QImage> cachedFrame;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         auto it = m_subscribers.find(id);
         if (it != m_subscribers.end()) {
             it->second.paused = paused;
+            if (!paused && m_lastFrame && it->second.onFrame) {
+                resumeCb = it->second.onFrame;
+                cachedFrame = m_lastFrame;
+                it->second.deliveredAnyFrame = true;
+            }
         }
     }
     m_cv.notify_all();
+    if (resumeCb && cachedFrame) {
+        resumeCb(cachedFrame);
+    }
 }
 
 void SharedDecoder::setPlaybackRate(uint64_t id, double rate) {
@@ -197,8 +213,9 @@ void SharedDecoder::broadcastFrame(const std::shared_ptr<const QImage> &frame) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_lastFrame = frame;
         callbacks.reserve(m_subscribers.size());
-        for (const auto &[id, sub] : m_subscribers) {
-            if (!sub.paused && sub.onFrame) {
+        for (auto &[id, sub] : m_subscribers) {
+            if ((!sub.paused || !sub.deliveredAnyFrame) && sub.onFrame) {
+                sub.deliveredAnyFrame = true;
                 callbacks.push_back(sub.onFrame);
             }
         }

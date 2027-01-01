@@ -1,5 +1,8 @@
 #include "videoitem.h"
 
+#include <QDBusConnection>
+#include <QDBusInterface>
+#include <QDBusReply>
 #include <QMetaObject>
 #include <QPointer>
 #include <QQuickWindow>
@@ -12,6 +15,61 @@
 VideoWallpaperItem::VideoWallpaperItem(QQuickItem *parent)
     : QQuickItem(parent) {
     setFlag(ItemHasContents, true);
+    initSessionMonitors();
+}
+
+void VideoWallpaperItem::initSessionMonitors() {
+    auto bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) {
+        return;
+    }
+
+    bus.connect(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/KWin"),
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("showingDesktopChanged"),
+        this,
+        SLOT(onShowingDesktopChanged(bool))
+    );
+
+    QDBusInterface kwin(
+        QStringLiteral("org.kde.KWin"),
+        QStringLiteral("/KWin"),
+        QStringLiteral("org.kde.KWin"),
+        bus
+    );
+    if (kwin.isValid()) {
+        const QVariant prop = kwin.property("showingDesktop");
+        if (prop.isValid()) {
+            m_showingDesktop = prop.toBool();
+        }
+    }
+
+    bus.connect(
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        QStringLiteral("/ScreenSaver"),
+        QStringLiteral("org.freedesktop.ScreenSaver"),
+        QStringLiteral("ActiveChanged"),
+        this,
+        SLOT(onScreenSaverActiveChanged(bool))
+    );
+}
+
+void VideoWallpaperItem::onShowingDesktopChanged(bool showing) {
+    if (m_showingDesktop == showing) {
+        return;
+    }
+    m_showingDesktop = showing;
+    emit showingDesktopChanged();
+}
+
+void VideoWallpaperItem::onScreenSaverActiveChanged(bool active) {
+    if (m_screenLocked == active) {
+        return;
+    }
+    m_screenLocked = active;
+    emit screenLockedChanged();
 }
 
 VideoWallpaperItem::~VideoWallpaperItem() {

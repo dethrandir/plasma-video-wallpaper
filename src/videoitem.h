@@ -24,6 +24,8 @@ class VideoWallpaperItem : public QQuickItem {
     Q_PROPERTY(QString decoderName READ decoderName NOTIFY metadataChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY metadataChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
+    Q_PROPERTY(bool showingDesktop READ showingDesktop NOTIFY showingDesktopChanged)
+    Q_PROPERTY(bool screenLocked READ screenLocked NOTIFY screenLockedChanged)
 
 public:
     enum FillMode {
@@ -57,6 +59,8 @@ public:
     QString decoderName() const { return m_meta.decoderName; }
     QString errorMessage() const { return m_meta.error; }
     bool hasFrame() const { return m_hasFrame; }
+    bool showingDesktop() const { return m_showingDesktop; }
+    bool screenLocked() const { return m_screenLocked; }
 
 signals:
     void sourceChanged();
@@ -66,11 +70,18 @@ signals:
     void backgroundColorChanged();
     void metadataChanged();
     void hasFrameChanged();
+    void showingDesktopChanged();
+    void screenLockedChanged();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *data) override;
 
+private slots:
+    void onShowingDesktopChanged(bool showing);
+    void onScreenSaverActiveChanged(bool active);
+
 private:
+    void initSessionMonitors();
     void attachDecoder();
     void detachDecoder();
     void onFrameReceived(std::shared_ptr<const QImage> frame);
@@ -89,5 +100,7 @@ private:
     std::shared_ptr<const QImage> m_pendingFrame;
     bool m_frameDirty = false;
     bool m_hasFrame = false;
+    bool m_showingDesktop = false;
+    bool m_screenLocked = false;
     VideoMetadata m_meta;
 };
